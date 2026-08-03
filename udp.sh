@@ -140,7 +140,7 @@ dl_file(){
 }
 
 # --- usernew.sh ---
-if dl_file "https://raw.githubusercontent.com/givpn/AutoScriptXray/master/udp-custom/ssh/usernew.sh" "/tmp/usernew.sh"; then
+if dl_file "https://raw.githubusercontent.com/benzvpn/udp-custom/master/ssh/usernew.sh" "/tmp/usernew.sh"; then
   # แก้บัคหัวใจ: ไม่ pkill sldns (ทำให้ DNS หาย) + แก้ลิงก์ OVPN ผิด
   sed -i '/pkill sldns-server/d; /pkill sldns-client/d; /systemctl stop client-sldns/d; /systemctl stop server-sldns/d' /tmp/usernew.sh
   sed -i 's|client-tcp-$udp.ovpn|client-udp-$udp.ovpn|g' /tmp/usernew.sh
@@ -152,7 +152,7 @@ else
 fi
 
 # --- trial.sh ---
-if dl_file "https://raw.githubusercontent.com/givpn/AutoScriptXray/master/udp-custom/ssh/trial.sh" "/tmp/trial.sh"; then
+if dl_file "https://raw.githubusercontent.com/givpn/udp-custom/master/ssh/trial.sh" "/tmp/trial.sh"; then
   sed -i '/pkill sldns-server/d; /pkill sldns-client/d; /systemctl stop client-sldns/d; /systemctl stop server-sldns/d' /tmp/trial.sh
   sed -i 's|client-tcp-$udp.ovpn|client-udp-$udp.ovpn|g' /tmp/trial.sh
   sed -i 's|m-sshovpn|echo "กลับเมนูพิมพ์: menu"|g' /tmp/trial.sh
