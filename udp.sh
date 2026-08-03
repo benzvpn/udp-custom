@@ -1,177 +1,858 @@
 #!/bin/bash
-# =========================================
-# VPN AUTO SETUP - STABLE EDITION
-# แก้ทุกบัคจาก givpn/MARDHEX | เข้าใช้งานได้แน่นอน
-# =========================================
-set -euo pipefail
+# ============================================================
+# VPN AUTO SETUP V2 - STABLE + SSH SAFE + UDP PERFORMANCE
+# ============================================================
+#
+# รองรับ:
+# Ubuntu 20.04 / 22.04 / 24.04
+#
+# เป้าหมาย:
+# VPS Bandwidth ~400 Mbps
+# UDP Custom Target ~200 Mbps
+#
+# Services:
+# SSH          : 22 / 2222 / 2269
+# UDP Custom   : 36712
+# OpenVPN      : TCP 1194 / UDP 2200
+# SlowDNS      : UDP 5300
+# HTTP         : 80
+# HTTPS        : 443
+# Squid        : 3128
+# BadVPN       : UDP 7100-7900
+#
+# ============================================================
+
+set -Eeuo pipefail
+
+# ============================================================
+# COLOR
+# ============================================================
 
 BGreen='\e[1;32m'
 RED='\e[1;31m'
 YELLOW='\e[1;33m'
+CYAN='\e[1;36m'
 NC='\e[0m'
 
-# --------------------------
-# 🔒 ขั้นตอนที่ 0: ป้องกันไม่ให้ล็อกออกจาก VPS
-# --------------------------
-[[ $EUID -ne 0 ]] && { echo -e "${RED}ต้องรันด้วย root!${NC}"; exit 1; }
+# ============================================================
+# BASIC CONFIG
+# ============================================================
 
-# บันทึก SSH port ที่กำลังใช้งานอยู่ → จะไม่ยุ่งกับพอร์ตนี้เด็ดขาด
-CUR_SSH_PORT=$(ss -tlnp | grep sshd | awk '{print $4}' | grep -oE '[0-9]+$' | head -1)
-[[ -z "$CUR_SSH_PORT" ]] && CUR_SSH_PORT=22
-echo -e "${YELLOW}SSH ปัจจุบันใช้พอร์ต: $CUR_SSH_PORT → จะไม่แก้ไขพอร์ตนี้${NC}"
+UDP_DIR="/root/udp"
+UDP_BIN="${UDP_DIR}/udp-custom"
+UDP_CONFIG="${UDP_DIR}/config.json"
 
-# Backup config ก่อนแก้ไข ทุกกรณีสามารถ rollback ได้
-cp /etc/ssh/sshd_config /etc/ssh/sshd_config.bak.$(date +%s)
-cp /etc/resolv.conf /etc/resolv.conf.bak.$(date +%s)
-command -v iptables-save &>/dev/null && iptables-save > /root/iptables.bak.$(date +%s)
+UDP_PORT="36712"
 
-# ติดตั้งเครื่องมือพื้นฐานก่อน
-export DEBIAN_FRONTEND=noninteractive
-apt update -y
-apt install -y wget curl iptables netfilter-persistent net-tools dnsutils dos2unix
+SSH_EXTRA_PORT_1="2222"
+SSH_EXTRA_PORT_2="2269"
 
-# --------------------------
-# 🧹 ขั้นตอนที่ 1: ลบไฟล์เก่าอย่างสะอาด
-# --------------------------
-cd /root
-rm -f slowdns.sh udp.sh vpn.sh openvpn.sh /usr/bin/usernew /usr/bin/trial /root/domain
+BACKUP_DIR="/root/vpn-backup-$(date +%Y%m%d-%H%M%S)"
 
-# --------------------------
-# 🔧 ขั้นตอนที่ 2: แก้ไข SSH อย่างปลอดภัย (ไม่กระทบพอร์ตปัจจุบัน)
-# --------------------------
-echo -e "${BGreen}ปรับแต่ง SSH...${NC}"
-# เพิ่มพอร์ตเสริม 2222/2269 เฉพาะที่ยังไม่มี → ไม่เพิ่มซ้ำ
-for P in 2222 2269; do
-  [[ "$P" == "$CUR_SSH_PORT" ]] && continue
-  grep -qxF "Port $P" /etc/ssh/sshd_config || echo "Port $P" >> /etc/ssh/sshd_config
-done
-# เปิดใช้งาน TCP Forwarding (จำเป็นสำหรับ SSH Tunnel)
-sed -i 's/^#AllowTcpForwarding.*/AllowTcpForwarding yes/g' /etc/ssh/sshd_config
-sed -i 's/^AllowTcpForwarding.*/AllowTcpForwarding yes/g' /etc/ssh/sshd_config
-# ✅ ตรวจสอบความถูกต้องก่อน restart → ผิดจะ rollback ทันที ไม่ล็อกออก
-if sshd -t; then
-  systemctl restart ssh
-  echo -e "${BGreen}SSH restart สำเร็จ${NC}"
+SYSCTL_FILE="/etc/sysctl.d/99-vpn-performance.conf"
+
+SERVICE_FILE="/etc/systemd/system/udp-custom.service"
+
+# ============================================================
+# FUNCTIONS
+# ============================================================
+
+info() {
+    echo -e "${CYAN}[INFO]${NC} $1"
+}
+
+ok() {
+    echo -e "${BGreen}[OK]${NC} $1"
+}
+
+warn() {
+    echo -e "${YELLOW}[WARN]${NC} $1"
+}
+
+fail() {
+    echo -e "${RED}[ERROR]${NC} $1"
+}
+
+die() {
+    fail "$1"
+    exit 1
+}
+
+# ============================================================
+# ERROR HANDLER
+# ============================================================
+
+trap 'echo -e "${RED}[ERROR] เกิดข้อผิดพลาดบรรทัด $LINENO${NC}"' ERR
+
+# ============================================================
+# ROOT CHECK
+# ============================================================
+
+if [[ $EUID -ne 0 ]]; then
+    die "กรุณารันสคริปต์ด้วย root"
+fi
+
+# ============================================================
+# OS CHECK
+# ============================================================
+
+if [[ -f /etc/os-release ]]; then
+    source /etc/os-release
 else
-  cp /etc/ssh/sshd_config.bak.* /etc/ssh/sshd_config
-  systemctl restart ssh
-  echo -e "${RED}SSH config ผิด! Rollback แล้ว ดำเนินต่อ${NC}"
+    die "ไม่พบ /etc/os-release"
 fi
 
-# --------------------------
-# 🌐 ขั้นตอนที่ 3: แก้ไข DNS + SlowDNS (ไม่ทำให้ในเครื่องหาอินเทอร์เน็ต)
-# --------------------------
-echo -e "${BGreen}ติดตั้ง SlowDNS...${NC}"
-# ปิด systemd-resolved อย่างถูกวิธี → ไม่พัง DNS ในเครื่อง
-if systemctl is-active --quiet systemd-resolved; then
-  sed -i 's/^#DNSStubListener=.*/DNSStubListener=no/g' /etc/systemd/resolved.conf
-  systemctl restart systemd-resolved
-  ln -sf /run/systemd/resolve/resolv.conf /etc/resolv.conf
-fi
-# ✅ Fallback DNS เสมอ → เครื่องยังหาโดเมนได้แม้ SlowDNS ขัดข้อง
-echo -e "nameserver 8.8.8.8\nnameserver 1.1.1.1" >> /etc/resolv.conf
-
-# ดาวน์โหลด + ติดตั้ง SlowDNS
-wget -q --timeout=15 https://raw.githubusercontent.com/givpn/AutoScriptXray/master/udp-custom/slowdns/slowdns.sh -O slowdns.sh || {
-  echo -e "${RED}ดาวน์โหลด SlowDNS ล้มเหลว ข้ามไปก่อน${NC}"; true;
-}
-[[ -s slowdns.sh ]] && { chmod +x slowdns.sh; sed -i 's/sleep 10/sleep 3/g' slowdns.sh; ./slowdns.sh || true; }
-
-# เปิดพอร์ต DNS + iptables redirect
-iptables -I INPUT -p udp --dport 5300 -j ACCEPT
-iptables -t nat -I PREROUTING -p udp --dport 53 -j REDIRECT --to-ports 5300
-netfilter-persistent save &>/dev/null
-
-# --------------------------
-# 🚀 ขั้นตอนที่ 4: ติดตั้ง OpenVPN + Squid
-# --------------------------
-echo -e "${BGreen}ติดตั้ง OpenVPN + Squid...${NC}"
-wget -q --timeout=15 https://raw.githubusercontent.com/benzvpn/udp-custom/master/openvpn/openvpn.sh -O openvpn.sh || {
-  echo -e "${RED}ดาวน์โหลด OpenVPN ล้มเหลว${NC}"; true;
-}
-[[ -s openvpn.sh ]] && { chmod +x openvpn.sh; ./openvpn.sh || true; }
-
-# ✅ แก้ลิงก์ไฟล์ OVPN ผิด (TCP/UDP สลับกัน)
-if [[ -d /home/vps/public_html ]]; then
-  [[ -f /home/vps/public_html/client-tcp-1194.ovpn ]] && ln -sf client-tcp-1194.ovpn /home/vps/public_html/client-tcp-1194.ovpn
-  [[ -f /home/vps/public_html/client-udp-2200.ovpn ]] && ln -sf client-udp-2200.ovpn /home/vps/public_html/client-udp-2200.ovpn
+if [[ "${ID:-}" != "ubuntu" ]]; then
+    warn "สคริปต์นี้ออกแบบสำหรับ Ubuntu"
+    warn "ระบบที่พบ: ${PRETTY_NAME:-Unknown}"
 fi
 
-# --------------------------
-# 👤 ขั้นตอนที่ 5: สคริปต์สร้างผู้ใช้ SSH (แก้ไม่ตัดคนออนไลน์)
-# --------------------------
-echo -e "${BGreen}ติดตั้งเมนูสร้างผู้ใช้...${NC}"
-wget -q --timeout=15 https://raw.githubusercontent.com/benzvpn/udp-custom/master/ssh/usernew.sh -O /usr/bin/usernew
-wget -q --timeout=15 https://raw.githubusercontent.com/benzvpn/udp-custom/master/ssh/trial.sh -O /usr/bin/trial
+# ============================================================
+# CREATE BACKUP
+# ============================================================
 
-# ✅ แก้บัคตัดคนออนไลน์ตอนสร้าง user: ลบ pkill ทิ้งหมด
-for F in /usr/bin/usernew /usr/bin/trial; do
-  [[ -s "$F" ]] || continue
-  chmod +x "$F"
-  sed -i '/^pkill sldns/d' "$F"
-  sed -i '/^pkill sldns/d' "$F"
-  # แก้ลิงก์ OVPN ผิด
-  sed -i 's|client-tcp-$udp.ovpn|client-udp-$udp.ovpn|g' "$F"
-  # แก้ [crlf] เป็นตัวอักษรจริง
-  sed -i 's/\[crlf\]/\\r\\n/g' "$F"
-done
+mkdir -p "$BACKUP_DIR"
 
-# --------------------------
-# 📡 ขั้นตอนที่ 6: ติดตั้ง UDP Custom (แก้บัคหลัก)
-# --------------------------
-echo -e "${BGreen}ติดตั้ง UDP Custom...${NC}"
-rm -rf /root/udp && mkdir -p /root/udp
+info "สร้าง Backup"
 
-# ✅ ตัด --load-cookies ทิ้งเลย (ไม่ได้ใช้จริง + ทำให้ดาวน์โหลดล้มเหลว)
-wget -q --timeout=20 "https://github.com/benzvpn/udp-custom/raw/master/udp-custom-linux-amd64" -O /root/udp/udp-custom || {
-  echo -e "${YELLOW}⚠️ ดาวน์โหลดไบนารีล้มเหลว อาจถูกลบจาก GitHub แล้ว ข้ามส่วนนี้${NC}"
+if [[ -f /etc/ssh/sshd_config ]]; then
+    cp -a \
+        /etc/ssh/sshd_config \
+        "$BACKUP_DIR/sshd_config"
+fi
+
+if [[ -f /etc/resolv.conf ]]; then
+    cp -a \
+        /etc/resolv.conf \
+        "$BACKUP_DIR/resolv.conf"
+fi
+
+if command -v iptables-save >/dev/null 2>&1; then
+    iptables-save \
+        > "$BACKUP_DIR/iptables.rules"
+fi
+
+if [[ -f "$SYSCTL_FILE" ]]; then
+    cp -a \
+        "$SYSCTL_FILE" \
+        "$BACKUP_DIR/sysctl.conf"
+fi
+
+ok "Backup อยู่ที่:"
+echo "$BACKUP_DIR"
+
+# ============================================================
+# DETECT SSH PORT
+# ============================================================
+
+CUR_SSH_PORT=""
+
+if command -v ss >/dev/null 2>&1; then
+
+    CUR_SSH_PORT=$(
+        ss -H -ltnp 2>/dev/null |
+        grep -E 'sshd' |
+        awk '{print $4}' |
+        grep -oE '[0-9]+$' |
+        head -1 || true
+    )
+
+fi
+
+if [[ -z "$CUR_SSH_PORT" ]]; then
+
+    CUR_SSH_PORT="22"
+
+fi
+
+info "SSH Port ที่ตรวจพบ: $CUR_SSH_PORT"
+
+# ============================================================
+# INSTALL PACKAGES
+# ============================================================
+
+export DEBIAN_FRONTEND=noninteractive
+
+info "กำลังติดตั้ง Package"
+
+apt-get update -y
+
+apt-get install -y \
+    wget \
+    curl \
+    ca-certificates \
+    iptables \
+    iptables-persistent \
+    netfilter-persistent \
+    net-tools \
+    dnsutils \
+    iproute2 \
+    procps \
+    ethtool \
+    openssh-server \
+    dos2unix
+
+ok "ติดตั้ง Package สำเร็จ"
+
+# ============================================================
+# SSH BACKUP BEFORE CHANGE
+# ============================================================
+
+cp -a \
+    /etc/ssh/sshd_config \
+    "$BACKUP_DIR/sshd_config.before-change"
+
+# ============================================================
+# SSH PORT 22
+# ============================================================
+
+info "กำลังตั้งค่า SSH"
+
+# ------------------------------------------------------------
+# ฟังก์ชันเพิ่ม Port SSH โดยไม่ซ้ำ
+# ------------------------------------------------------------
+
+add_ssh_port() {
+
+    local PORT="$1"
+
+    if ! grep -Eq \
+        "^[[:space:]]*Port[[:space:]]+$PORT[[:space:]]*$" \
+        /etc/ssh/sshd_config; then
+
+        echo "Port $PORT" >> /etc/ssh/sshd_config
+
+        info "เพิ่ม SSH Port: $PORT"
+
+    else
+
+        info "SSH Port $PORT มีอยู่แล้ว"
+
+    fi
 }
-chmod +x /root/udp/udp-custom 2>/dev/null || true
 
-wget -q --timeout=10 "https://github.com/benzvpn/udp-custom/raw/master/config.json" -O /root/udp/config.json || {
-  # ✅ fallback config หากดาวน์โหลดไม่ได้
-  cat > /root/udp/config.json <<'EOF'
-{"listen":":36712","stream_buffer":67108864,"receive_buffer":134217728,"auth":{"mode":"passwords"}}
+# เปิด Port 22 เสมอ
+add_ssh_port 22
+
+# เปิด SSH Port ปัจจุบัน
+add_ssh_port "$CUR_SSH_PORT"
+
+# เปิด Port สำรอง
+add_ssh_port "$SSH_EXTRA_PORT_1"
+add_ssh_port "$SSH_EXTRA_PORT_2"
+
+# ============================================================
+# ENABLE TCP FORWARDING
+# ============================================================
+
+if grep -Eq \
+    '^[[:space:]]*#?[[:space:]]*AllowTcpForwarding' \
+    /etc/ssh/sshd_config; then
+
+    sed -i \
+        's/^[[:space:]]*#*[[:space:]]*AllowTcpForwarding.*/AllowTcpForwarding yes/' \
+        /etc/ssh/sshd_config
+
+else
+
+    echo "AllowTcpForwarding yes" \
+        >> /etc/ssh/sshd_config
+
+fi
+
+# ============================================================
+# SSH CONFIG TEST
+# ============================================================
+
+if sshd -t; then
+
+    ok "SSH Config ถูกต้อง"
+
+else
+
+    fail "SSH Config ผิดพลาด"
+
+    cp -a \
+        "$BACKUP_DIR/sshd_config.before-change" \
+        /etc/ssh/sshd_config
+
+    if sshd -t; then
+
+        warn "Rollback SSH สำเร็จ"
+
+    else
+
+        die "Rollback SSH ไม่สำเร็จ"
+
+    fi
+
+fi
+
+# ============================================================
+# SSH FIREWALL
+# ============================================================
+
+info "เปิด Firewall สำหรับ SSH"
+
+# ------------------------------------------------------------
+# ฟังก์ชันเปิด TCP Port แบบไม่สร้างกฎซ้ำ
+# ------------------------------------------------------------
+
+allow_tcp() {
+
+    local PORT="$1"
+
+    if ! iptables \
+        -C INPUT \
+        -p tcp \
+        --dport "$PORT" \
+        -j ACCEPT 2>/dev/null; then
+
+        iptables \
+            -I INPUT \
+            -p tcp \
+            --dport "$PORT" \
+            -j ACCEPT
+
+        info "เปิด TCP Port $PORT"
+
+    fi
+}
+
+# ------------------------------------------------------------
+# เปิด SSH 22
+# ------------------------------------------------------------
+
+allow_tcp 22
+
+# ------------------------------------------------------------
+# เปิด SSH Port ปัจจุบัน
+# ------------------------------------------------------------
+
+allow_tcp "$CUR_SSH_PORT"
+
+# ------------------------------------------------------------
+# เปิด SSH สำรอง
+# ------------------------------------------------------------
+
+allow_tcp "$SSH_EXTRA_PORT_1"
+
+allow_tcp "$SSH_EXTRA_PORT_2"
+
+# ============================================================
+# SSH RELOAD
+# ============================================================
+
+if systemctl reload ssh 2>/dev/null; then
+
+    ok "SSH Reload สำเร็จ"
+
+elif systemctl reload sshd 2>/dev/null; then
+
+    ok "SSHD Reload สำเร็จ"
+
+else
+
+    warn "Reload SSH ไม่สำเร็จ แต่ Config ผ่านการตรวจสอบแล้ว"
+
+fi
+
+# ============================================================
+# DNS
+# ============================================================
+
+info "กำลังตั้งค่า DNS"
+
+if systemctl is-active --quiet systemd-resolved 2>/dev/null; then
+
+    if [[ -f /etc/systemd/resolved.conf ]]; then
+
+        if grep -q '^#DNSStubListener=' \
+            /etc/systemd/resolved.conf; then
+
+            sed -i \
+                's/^#DNSStubListener=.*/DNSStubListener=no/' \
+                /etc/systemd/resolved.conf
+
+        elif ! grep -q '^DNSStubListener=' \
+            /etc/systemd/resolved.conf; then
+
+            echo "DNSStubListener=no" \
+                >> /etc/systemd/resolved.conf
+
+        fi
+
+    fi
+
+    systemctl restart systemd-resolved || true
+
+    if [[ -e /run/systemd/resolve/resolv.conf ]]; then
+
+        ln -sf \
+            /run/systemd/resolve/resolv.conf \
+            /etc/resolv.conf
+
+    fi
+
+fi
+
+# ============================================================
+# DNS FALLBACK
+# ============================================================
+
+if [[ -w /etc/resolv.conf ]]; then
+
+    grep -q '^nameserver 8.8.8.8$' \
+        /etc/resolv.conf ||
+        echo "nameserver 8.8.8.8" >> /etc/resolv.conf
+
+    grep -q '^nameserver 1.1.1.1$' \
+        /etc/resolv.conf ||
+        echo "nameserver 1.1.1.1" >> /etc/resolv.conf
+
+fi
+
+ok "DNS พร้อมใช้งาน"
+
+# ============================================================
+# KERNEL PERFORMANCE
+# ============================================================
+
+info "ปรับ Linux Kernel สำหรับ Network"
+
+cat > "$SYSCTL_FILE" <<'EOF'
+# ============================================================
+# VPN NETWORK PERFORMANCE
+# VPS ~400 Mbps
+# UDP Custom Target ~200 Mbps
+# ============================================================
+
+# UDP Socket Buffers
+net.core.rmem_max = 134217728
+net.core.wmem_max = 134217728
+
+net.core.rmem_default = 16777216
+net.core.wmem_default = 16777216
+
+# UDP Minimum Buffer
+net.ipv4.udp_rmem_min = 16384
+net.ipv4.udp_wmem_min = 16384
+
+# Network Backlog
+net.core.netdev_max_backlog = 250000
+
+# Socket Backlog
+net.core.somaxconn = 65535
+
+# TCP Buffers
+net.ipv4.tcp_rmem = 4096 87380 134217728
+net.ipv4.tcp_wmem = 4096 65536 134217728
+
+# TCP Fast Open
+net.ipv4.tcp_fastopen = 3
+
+# MTU Probing
+net.ipv4.tcp_mtu_probing = 1
 EOF
-}
-chmod 644 /root/udp/config.json
 
-# อ่านพอร์ตจาก config → เปิด iptables
-UDP_PORT=$(grep -oP '":\K[0-9]+' /root/udp/config.json | head -1)
-[[ -z "$UDP_PORT" ]] && UDP_PORT=36712
-iptables -I INPUT -p udp --dport "$UDP_PORT" -j ACCEPT
-iptables -I INPUT -p tcp --dport "$UDP_PORT" -j ACCEPT
-# เปิดพอร์ตอื่นๆ ที่จำเป็นทั้งหมด
-for P in 80 443 1194 3128 7100:7900; do
-  iptables -I INPUT -p tcp --dport "$P" -j ACCEPT 2>/dev/null || true
-  iptables -I INPUT -p udp --dport "$P" -j ACCEPT 2>/dev/null || true
+sysctl --system \
+    >/dev/null 2>&1 || true
+
+ok "Kernel Network Tuning สำเร็จ"
+
+# ============================================================
+# BBR
+# ============================================================
+
+if sysctl \
+    net.ipv4.tcp_available_congestion_control \
+    2>/dev/null |
+    grep -qw bbr; then
+
+    sysctl \
+        -w net.ipv4.tcp_congestion_control=bbr \
+        >/dev/null
+
+    ok "BBR เปิดใช้งานแล้ว"
+
+else
+
+    warn "Kernel ไม่รองรับ BBR"
+
+fi
+
+# ============================================================
+# MTU CHECK
+# ============================================================
+
+DEFAULT_IFACE=$(
+    ip route |
+    awk '/default/ {print $5; exit}' || true
+)
+
+if [[ -n "$DEFAULT_IFACE" ]]; then
+
+    CURRENT_MTU=$(
+        ip link show "$DEFAULT_IFACE" |
+        awk '
+        /mtu/ {
+            for(i=1;i<=NF;i++)
+                if($i=="mtu")
+                    print $(i+1)
+        }'
+    )
+
+    info "Network Interface: $DEFAULT_IFACE"
+
+    info "MTU: $CURRENT_MTU"
+
+    warn "ไม่เปลี่ยน MTU อัตโนมัติ"
+
+fi
+
+# ============================================================
+# SLOWDNS
+# ============================================================
+
+info "ติดตั้ง SlowDNS"
+
+cd /root
+
+rm -f slowdns.sh
+
+if wget -q \
+    --timeout=20 \
+    "https://raw.githubusercontent.com/benzvpn/udp-custom/master/slowdns/slowdns.sh" \
+    -O slowdns.sh; then
+
+    chmod +x slowdns.sh
+
+    sed -i \
+        's/sleep 10/sleep 3/g' \
+        slowdns.sh || true
+
+    ./slowdns.sh || \
+        warn "SlowDNS Script แจ้งข้อผิดพลาด"
+
+else
+
+    warn "ดาวน์โหลด SlowDNS ไม่สำเร็จ"
+
+fi
+
+# ============================================================
+# SLOWDNS FIREWALL
+# ============================================================
+
+if ! iptables \
+    -C INPUT \
+    -p udp \
+    --dport 5300 \
+    -j ACCEPT 2>/dev/null; then
+
+    iptables \
+        -I INPUT \
+        -p udp \
+        --dport 5300 \
+        -j ACCEPT
+
+fi
+
+# DNS Redirect
+if ! iptables \
+    -t nat \
+    -C PREROUTING \
+    -p udp \
+    --dport 53 \
+    -j REDIRECT \
+    --to-ports 5300 2>/dev/null; then
+
+    iptables \
+        -t nat \
+        -I PREROUTING \
+        -p udp \
+        --dport 53 \
+        -j REDIRECT \
+        --to-ports 5300
+
+fi
+
+# ============================================================
+# OPENVPN
+# ============================================================
+
+info "ติดตั้ง OpenVPN"
+
+cd /root
+
+rm -f openvpn.sh
+
+if wget -q \
+    --timeout=20 \
+    "https://raw.githubusercontent.com/benzvpn/udp-custom/master/openvpn/openvpn.sh" \
+    -O openvpn.sh; then
+
+    chmod +x openvpn.sh
+
+    ./openvpn.sh || \
+        warn "OpenVPN Script แจ้งข้อผิดพลาด"
+
+else
+
+    warn "ดาวน์โหลด OpenVPN Script ไม่สำเร็จ"
+
+fi
+
+# ============================================================
+# USER SCRIPT
+# ============================================================
+
+info "ติดตั้ง User Management"
+
+if wget -q \
+    --timeout=20 \
+    "https://raw.githubusercontent.com/benzvpn/udp-custom/master/ssh/usernew.sh" \
+    -O /usr/bin/usernew; then
+
+    chmod +x /usr/bin/usernew
+
+else
+
+    warn "ดาวน์โหลด usernew ไม่สำเร็จ"
+
+fi
+
+if wget -q \
+    --timeout=20 \
+    "https://raw.githubusercontent.com/benzvpn/udp-custom/master/ssh/trial.sh" \
+    -O /usr/bin/trial; then
+
+    chmod +x /usr/bin/trial
+
+else
+
+    warn "ดาวน์โหลด trial ไม่สำเร็จ"
+
+fi
+
+# ============================================================
+# PATCH USER SCRIPTS
+# ============================================================
+
+for F in /usr/bin/usernew /usr/bin/trial; do
+
+    if [[ -s "$F" ]]; then
+
+        sed -i \
+            '/^[[:space:]]*pkill[[:space:]]\+sldns/d' \
+            "$F" || true
+
+        sed -i \
+            's|client-tcp-\$udp.ovpn|client-udp-\$udp.ovpn|g' \
+            "$F" || true
+
+        sed -i \
+            's/\[crlf\]/\\r\\n/g' \
+            "$F" || true
+
+    fi
+
 done
-netfilter-persistent save &>/dev/null
 
-# --------------------------
-# ⚙️ ขั้นตอนที่ 7: สร้าง Systemd Service + เปิดใช้งาน
-# --------------------------
-if [[ -x /root/udp/udp-custom ]]; then
-  if [[ -z "${1:-}" ]]; then
-    EXEC="ExecStart=/root/udp/udp-custom server"
-  else
-    [[ "$1" =~ ^[0-9,]+$ ]] || { echo -e "${RED}พอร์ต exclude ไม่ถูกต้อง${NC}"; exit 1; }
-    EXEC="ExecStart=/root/udp/udp-custom server -exclude $1"
-  fi
+# ============================================================
+# UDP CUSTOM
+# ============================================================
 
-  cat > /etc/systemd/system/udp-custom.service <<EOF
+info "ติดตั้ง UDP Custom"
+
+rm -rf "$UDP_DIR"
+
+mkdir -p "$UDP_DIR"
+
+# ============================================================
+# DOWNLOAD BINARY
+# ============================================================
+
+UDP_URL="https://github.com/benzvpn/udp-custom/raw/master/udp-custom-linux-amd64"
+
+if wget -q \
+    --timeout=30 \
+    "$UDP_URL" \
+    -O "$UDP_BIN"; then
+
+    chmod +x "$UDP_BIN"
+
+    if [[ -x "$UDP_BIN" ]]; then
+
+        ok "UDP Custom Binary พร้อมใช้งาน"
+
+    else
+
+        die "UDP Custom Binary Execute ไม่ได้"
+
+    fi
+
+else
+
+    die "ดาวน์โหลด UDP Custom ไม่สำเร็จ"
+
+fi
+
+# ============================================================
+# CREATE CONFIG
+# ============================================================
+
+cat > "$UDP_CONFIG" <<'EOF'
+{
+  "listen": ":36712",
+  "stream_buffer": 67108864,
+  "receive_buffer": 134217728,
+  "auth": {
+    "mode": "passwords"
+  }
+}
+EOF
+
+chmod 644 "$UDP_CONFIG"
+
+ok "สร้าง UDP Custom Config"
+
+# ============================================================
+# UDP CUSTOM FIREWALL
+# ============================================================
+
+# UDP
+if ! iptables \
+    -C INPUT \
+    -p udp \
+    --dport "$UDP_PORT" \
+    -j ACCEPT 2>/dev/null; then
+
+    iptables \
+        -I INPUT \
+        -p udp \
+        --dport "$UDP_PORT" \
+        -j ACCEPT
+
+fi
+
+# TCP เผื่อโปรแกรมใช้งาน TCP
+if ! iptables \
+    -C INPUT \
+    -p tcp \
+    --dport "$UDP_PORT" \
+    -j ACCEPT 2>/dev/null; then
+
+    iptables \
+        -I INPUT \
+        -p tcp \
+        --dport "$UDP_PORT" \
+        -j ACCEPT
+
+fi
+
+# ============================================================
+# COMMON PORTS
+# ============================================================
+
+# HTTP
+allow_tcp 80
+
+# HTTPS
+allow_tcp 443
+
+# OpenVPN TCP
+allow_tcp 1194
+
+# OpenVPN UDP
+if ! iptables \
+    -C INPUT \
+    -p udp \
+    --dport 2200 \
+    -j ACCEPT 2>/dev/null; then
+
+    iptables \
+        -I INPUT \
+        -p udp \
+        --dport 2200 \
+        -j ACCEPT
+
+fi
+
+# Squid
+allow_tcp 3128
+
+# ============================================================
+# BADVPN UDP RANGE
+# ============================================================
+
+if ! iptables \
+    -C INPUT \
+    -p udp \
+    --dport 7100:7900 \
+    -j ACCEPT 2>/dev/null; then
+
+    iptables \
+        -I INPUT \
+        -p udp \
+        --dport 7100:7900 \
+        -j ACCEPT
+
+fi
+
+# ============================================================
+# SAVE FIREWALL
+# ============================================================
+
+netfilter-persistent save \
+    >/dev/null 2>&1 || true
+
+ok "Firewall บันทึกแล้ว"
+
+# ============================================================
+# SYSTEMD UDP CUSTOM
+# ============================================================
+
+info "สร้าง UDP Custom Systemd Service"
+
+if [[ -x "$UDP_BIN" ]]; then
+
+    EXEC="$UDP_BIN server"
+
+    if [[ -n "${1:-}" ]]; then
+
+        if [[ "$1" =~ ^[0-9,]+$ ]]; then
+
+            EXEC="$UDP_BIN server -exclude $1"
+
+        else
+
+            die "รูปแบบ exclude ไม่ถูกต้อง ตัวอย่าง: 53,80,443"
+
+        fi
+
+    fi
+
+    cat > "$SERVICE_FILE" <<EOF
 [Unit]
-Description=UDP Custom Service
-After=network.target
+Description=UDP Custom V2
+After=network-online.target
+Wants=network-online.target
 
 [Service]
 Type=simple
 User=root
-WorkingDirectory=/root/udp
-$EXEC
+
+WorkingDirectory=$UDP_DIR
+
+ExecStart=$EXEC
+
 Restart=always
 RestartSec=3
-LimitNOFILE=65535
+
+LimitNOFILE=1048576
+LimitNPROC=65535
+
 CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE
 AmbientCapabilities=CAP_NET_ADMIN CAP_NET_BIND_SERVICE
 
@@ -179,36 +860,183 @@ AmbientCapabilities=CAP_NET_ADMIN CAP_NET_BIND_SERVICE
 WantedBy=multi-user.target
 EOF
 
-  systemctl daemon-reload
-  systemctl enable udp-custom &>/dev/null
-  systemctl restart udp-custom || true
+    systemctl daemon-reload
+
+    systemctl enable udp-custom \
+        >/dev/null 2>&1
+
+    systemctl restart udp-custom
+
+    sleep 3
+
+else
+
+    die "ไม่พบ UDP Custom Binary"
+
 fi
 
-# restart service อื่นๆ
-systemctl restart ssh openvpn squid stunnel4 dropbear nginx 2>/dev/null || true
-systemctl restart client-sldns server-sldns 2>/dev/null || true
+# ============================================================
+# UDP CUSTOM CHECK
+# ============================================================
 
-# --------------------------
-# ✅ ขั้นตอนสุดท้าย: ทดสอบ + สรุป
-# --------------------------
+if systemctl is-active --quiet udp-custom; then
+
+    ok "UDP Custom Service ทำงานปกติ"
+
+else
+
+    fail "UDP Custom Service ไม่ทำงาน"
+
+    journalctl \
+        -u udp-custom \
+        -n 30 \
+        --no-pager || true
+
+fi
+
+# ============================================================
+# RESTART SERVICES SAFELY
+# ============================================================
+
+info "ตรวจสอบ Services"
+
+SERVICES=(
+    ssh
+    openvpn
+    squid
+    stunnel4
+    dropbear
+    nginx
+    client-sldns
+    server-sldns
+)
+
+for SERVICE in "${SERVICES[@]}"; do
+
+    if systemctl list-unit-files \
+        --type=service |
+        grep -q "^${SERVICE}.service"; then
+
+        systemctl restart "$SERVICE" \
+            >/dev/null 2>&1 || true
+
+    fi
+
+done
+
+# ============================================================
+# SAVE FIREWALL AGAIN
+# ============================================================
+
+netfilter-persistent save \
+    >/dev/null 2>&1 || true
+
+# ============================================================
+# FINAL CHECK
+# ============================================================
+
+VPS_IP=$(
+    curl -4 \
+        -sS \
+        --max-time 5 \
+        ifconfig.me \
+        2>/dev/null ||
+    echo "ตรวจไม่พบ"
+)
+
+BBR_STATUS=$(
+    sysctl \
+        -n \
+        net.ipv4.tcp_congestion_control \
+        2>/dev/null ||
+    echo "Unknown"
+)
+
+# ============================================================
+# FINAL OUTPUT
+# ============================================================
+
 clear
-echo -e "${BGreen}========================================${NC}"
-echo -e "${BGreen}✅ ติดตั้งเสร็จสิ้น เข้าใช้งานได้เลย${NC}"
-echo -e "${BGreen}========================================${NC}"
-echo -e "IP VPS         : $(curl -sS ifconfig.me 2>/dev/null || echo 'ตรวจไม่พบ')"
-echo -e "SSH พอร์ตหลัก  : $CUR_SSH_PORT (คุณกำลังใช้อยู่)"
-echo -e "SSH เพิ่มเติม  : 2222, 2269"
-echo -e "OpenVPN        : TCP 1194 / UDP 2200"
-echo -e "UDP Custom     : $UDP_PORT"
-echo -e "SlowDNS        : 5300 (redirect 53)"
-echo -e "Squid          : 3128, 8000"
-echo -e ""
-echo -e "${YELLOW}⚠️ ก่อนปิดหน้าต่างนี้ ให้เปิด SSH ใหม่เข้าทดสอบด้วยพอร์ต $CUR_SSH_PORT ก่อน${NC}"
-echo -e "   หากเข้าไม่ได้ ให้มาปิดสคริปต์นี้แล้ว rollback ทันที"
-echo -e ""
-echo -e "📌 คำสั่งสร้างผู้ใช้ : ${BGreen}usernew${NC}"
-echo -e "📌 คำสั่งตรวจสอบ   : systemctl status udp-custom ssh openvpn"
-echo -e ""
 
-# ลบไฟล์ชั่วคราว
-rm -f /root/slowdns.sh /root/openvpn.sh /root/udp.sh
+echo -e "${BGreen}"
+echo "=================================================="
+echo "        VPN AUTO SETUP V2 INSTALL COMPLETE"
+echo "=================================================="
+echo -e "${NC}"
+
+echo "VPS IP          : $VPS_IP"
+
+echo "SSH Port 22     : ENABLED"
+echo "SSH Current     : $CUR_SSH_PORT"
+echo "SSH Extra       : 2222 / 2269"
+
+echo "UDP Custom      : $UDP_PORT"
+
+echo "OpenVPN TCP     : 1194"
+echo "OpenVPN UDP     : 2200"
+
+echo "SlowDNS         : 5300"
+echo "HTTP            : 80"
+echo "HTTPS           : 443"
+echo "Squid           : 3128"
+echo "BadVPN UDP      : 7100-7900"
+
+echo "BBR             : $BBR_STATUS"
+
+echo "UDP Buffer      : 128 MB"
+echo "Stream Buffer   : 64 MB"
+
+echo ""
+echo "Backup:"
+echo "$BACKUP_DIR"
+
+echo ""
+echo -e "${BGreen}SSH Listening:${NC}"
+
+ss -lntp 2>/dev/null |
+    grep -E ':(22|2222|2269)\b' ||
+    true
+
+echo ""
+echo -e "${BGreen}UDP Custom:${NC}"
+
+ss -lunp 2>/dev/null |
+    grep ":$UDP_PORT" ||
+    true
+
+echo ""
+echo -e "${BGreen}UDP Custom Service:${NC}"
+
+systemctl --no-pager --full status udp-custom |
+    head -20 ||
+    true
+
+echo ""
+echo -e "${YELLOW}คำสั่งตรวจสอบ:${NC}"
+
+echo "systemctl status udp-custom"
+echo "journalctl -u udp-custom -f"
+echo "ss -lunp | grep 36712"
+echo "ss -lntp | grep ':22'"
+echo "iptables -L INPUT -n --line-numbers"
+echo "sysctl net.core.rmem_max"
+echo "sysctl net.core.wmem_max"
+echo "sysctl net.ipv4.tcp_congestion_control"
+
+echo ""
+echo -e "${YELLOW}สำคัญ:${NC}"
+echo "ให้เปิด SSH Session ใหม่ทดสอบ Port 22 ก่อนปิด Session เดิม"
+echo "หาก VPS มี Cloud Firewall / Security Group ต้องเปิด TCP 22 ด้วย"
+
+echo ""
+echo -e "${BGreen}ติดตั้งเสร็จสิ้น${NC}"
+
+# ============================================================
+# CLEANUP
+# ============================================================
+
+rm -f \
+    /root/slowdns.sh \
+    /root/openvpn.sh
+
+exit 0
