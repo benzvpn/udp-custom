@@ -86,7 +86,7 @@ netfilter-persistent save &>/dev/null
 # 🚀 ขั้นตอนที่ 4: ติดตั้ง OpenVPN + Squid
 # --------------------------
 echo -e "${BGreen}ติดตั้ง OpenVPN + Squid...${NC}"
-wget -q --timeout=15 https://raw.githubusercontent.com/givpn/AutoScriptXray/master/udp-custom/openvpn/openvpn.sh -O openvpn.sh || {
+wget -q --timeout=15 https://raw.githubusercontent.com/benzvpn/udp-custom/master/openvpn/openvpn.sh -O openvpn.sh || {
   echo -e "${RED}ดาวน์โหลด OpenVPN ล้มเหลว${NC}"; true;
 }
 [[ -s openvpn.sh ]] && { chmod +x openvpn.sh; ./openvpn.sh || true; }
@@ -101,8 +101,8 @@ fi
 # 👤 ขั้นตอนที่ 5: สคริปต์สร้างผู้ใช้ SSH (แก้ไม่ตัดคนออนไลน์)
 # --------------------------
 echo -e "${BGreen}ติดตั้งเมนูสร้างผู้ใช้...${NC}"
-wget -q --timeout=15 https://raw.githubusercontent.com/givpn/AutoScriptXray/master/udp-custom/ssh/usernew.sh -O /usr/bin/usernew
-wget -q --timeout=15 https://raw.githubusercontent.com/givpn/AutoScriptXray/master/udp-custom/ssh/trial.sh -O /usr/bin/trial
+wget -q --timeout=15 https://raw.githubusercontent.com/benzvpn/udp-custom/master/ssh/usernew.sh -O /usr/bin/usernew
+wget -q --timeout=15 https://raw.githubusercontent.com/benzvpn/udp-custom/master/ssh/trial.sh -O /usr/bin/trial
 
 # ✅ แก้บัคตัดคนออนไลน์ตอนสร้าง user: ลบ pkill ทิ้งหมด
 for F in /usr/bin/usernew /usr/bin/trial; do
@@ -123,12 +123,12 @@ echo -e "${BGreen}ติดตั้ง UDP Custom...${NC}"
 rm -rf /root/udp && mkdir -p /root/udp
 
 # ✅ ตัด --load-cookies ทิ้งเลย (ไม่ได้ใช้จริง + ทำให้ดาวน์โหลดล้มเหลว)
-wget -q --timeout=20 "https://github.com/givpn/AutoScriptXray/raw/master/udp-custom/udp-custom-linux-amd64" -O /root/udp/udp-custom || {
+wget -q --timeout=20 "https://github.com/benzvpn/udp-custom/raw/master/udp-custom-linux-amd64" -O /root/udp/udp-custom || {
   echo -e "${YELLOW}⚠️ ดาวน์โหลดไบนารีล้มเหลว อาจถูกลบจาก GitHub แล้ว ข้ามส่วนนี้${NC}"
 }
 chmod +x /root/udp/udp-custom 2>/dev/null || true
 
-wget -q --timeout=10 "https://github.com/givpn/AutoScriptXray/raw/master/udp-custom/config.json" -O /root/udp/config.json || {
+wget -q --timeout=10 "https://github.com/benzvpn/udp-custom/raw/master/config.json" -O /root/udp/config.json || {
   # ✅ fallback config หากดาวน์โหลดไม่ได้
   cat > /root/udp/config.json <<'EOF'
 {"listen":":36712","stream_buffer":67108864,"receive_buffer":134217728,"auth":{"mode":"passwords"}}
