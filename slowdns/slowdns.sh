@@ -1,113 +1,88 @@
-#!/bin/bash
-# ==============================================
-# ✅ SlowDNS + SSH SAFE EDITION
-# แก้ไขจาก givpn script: SSH ไม่ตาย, DNS ไม่พัง
-# ใช้เมื่อ: จะติดตั้งใหม่ หรือใช้งาน slowdns จริงๆ
-# ==============================================
-clear
+# =========================================
+# Quick Setup | Script Setup Manager
+# Edition : Stable Edition 1.0
+# Auther  : givpn
+# Kuota Habisss
+# (C) Copyright 2023
+# =========================================
+# pewarna hidup
 BGreen='\e[1;32m'
-BYellow='\e[1;33m'
-BRed='\e[1;31m'
-BBlue='\e[1;34m'
 NC='\e[0m'
-
-echo -e "${BBlue}======================================${NC}"
-echo -e "${BGreen} ✅ SlowDNS Safe Installer${NC}"
-echo -e "${BBlue}======================================${NC}"
-echo ""
-
-# ===== 0. ล้าง rules เก่าทิ้งหมดก่อน =====
-echo -e "${BBlue}[1/9] ล้าง iptables เก่า...${NC}"
-iptables -F
-iptables -X
-iptables -t nat -F
-iptables -t nat -X
-iptables -t mangle -F
-iptables -t mangle -X
-iptables -P INPUT ACCEPT
-iptables -P FORWARD ACCEPT
-iptables -P OUTPUT ACCEPT
-echo -e "${BGreen} ✅ เสร็จสิ้น${NC}"
-
-# ===== 1. เปิดพอร์ตสำคัญก่อนทุกอย่าง =====
-echo -e "${BBlue}[2/9] เปิดพอร์ตสำคัญใน iptables...${NC}"
-iptables -I INPUT -p tcp --dport 22 -j ACCEPT
-iptables -I INPUT -p tcp --dport 2222 -j ACCEPT
-iptables -I INPUT -p tcp --dport 2269 -j ACCEPT
+#setting IPtables
 iptables -I INPUT -p udp --dport 5300 -j ACCEPT
-iptables -I INPUT -p udp --dport 53 -j ACCEPT
-# ✅ สำคัญที่สุด: Redirect DNS เฉพาะจากภายนอก ยกเว้น localhost
-iptables -t nat -I PREROUTING ! -s 127.0.0.0/8 ! -d 127.0.0.0/8 -p udp --dport 53 -j REDIRECT --to-ports 5300
-echo -e "${BGreen} ✅ เสร็จสิ้น${NC}"
+iptables -t nat -I PREROUTING -p udp --dport 53 -j REDIRECT --to-ports 5300
+netfilter-persistent save
+netfilter-persistent reload
 
-# ===== 2. ตั้งค่า SSH ให้ปลอดภัย =====
-echo -e "${BBlue}[3/9] ตั้งค่า SSH (รับประกันไม่ตาย)...${NC}"
-sed -i '/^Port /d' /etc/ssh/sshd_config
-sed -i '/^#Port /d' /etc/ssh/sshd_config
-{
-echo "Port 22"
-echo "Port 2222"
-echo "Port 2269"
-} >> /etc/ssh/sshd_config
+cd
+#delete directory
+rm -rf /root/nsdomain
+rm nsdomain
 
-sed -i '/^UseDNS/d' /etc/ssh/sshd_config
-sed -i '/^GSSAPIAuthentication/d' /etc/ssh/sshd_config
-sed -i '/^AllowTcpForwarding/d' /etc/ssh/sshd_config
-sed -i '/^PermitRootLogin/d' /etc/ssh/sshd_config
-{
-echo "UseDNS no"
-echo "GSSAPIAuthentication no"
-echo "AllowTcpForwarding yes"
-echo "PermitRootLogin yes"
-} >> /etc/ssh/sshd_config
+#input nameserver manual to cloudflare
+#read -rp "Masukkan domain: " -e domain
 
-# ตรวจสอบ SSH config ไม่ผิด ก่อนรีสตาร์ท
-if sshd -t 2>/dev/null; then
-  systemctl restart sshd 2>/dev/null || service ssh restart
-  echo -e "${BGreen} ✅ SSH config OK รีสตาร์ทสำเร็จ${NC}"
-else
-  echo -e "${BRed} ❌ SSH config มีปัญหา หยุดการติดตั้งก่อนที่ SSH จะตาย${NC}"
-  exit 1
-fi
-
-# ===== 3. รับค่าชื่อโดเมน =====
-echo ""
-read -rp "🔗 Masukkan Subdomain Yang Dipakai Host: " -e sub
-if [ -z "$sub" ]; then
-  echo -e "${BRed} ❌ ไม่ได้กรอกโดเมน ยกเลิกการติดตั้ง${NC}"
-  exit 1
-fi
+read -rp "Masukkan Subdomain Yang Dipakai Host Sekarang: " -e sub
 SUB_DOMAIN=${sub}
 NS_DOMAIN=ns-${SUB_DOMAIN}
 echo $NS_DOMAIN > /root/nsdomain
+
 nameserver=$(cat /root/nsdomain)
-domen=$(cat /etc/xray/domain 2>/dev/null || echo $SUB_DOMAIN)
-echo -e "${BGreen} ✅ โดเมน: $NS_DOMAIN → $domen${NC}"
+domen=$(cat /etc/xray/domain)
+apt update -y
+apt install -y python3 python3-dnslib net-tools
+apt install ncurses-utils -y
+apt install dnsutils -y
+#apt install golang -y
+apt install git -y
+apt install curl -y
+apt install wget -y
+apt install ncurses-utils -y
+apt install screen -y
+apt install cron -y
+apt install iptables -y
+apt install -y git screen whois dropbear wget
+#apt install -y pwgen python php jq curl
+apt install -y sudo gnutls-bin
+#apt install -y mlocate dh-make libaudit-dev build-essential
+apt install -y dos2unix debconf-utils
+service cron reload
+service cron restart
 
-# ===== 4. ติดตั้งแพ็กเกจ =====
-echo -e "${BBlue}[4/9] ติดตั้งแพ็กเกจที่จำเป็น...${NC}"
-apt update -y > /dev/null 2>&1
-apt install -y python3 python3-dnslib net-tools ncurses-utils dnsutils git curl wget screen cron iptables sudo gnutls-bin dos2unix debconf-utils > /dev/null 2>&1
-service cron reload > /dev/null 2>&1 && service cron restart > /dev/null 2>&1
-echo -e "${BGreen} ✅ เสร็จสิ้น${NC}"
+#tambahan port openssh
+cd
+echo "Port 22" >> /etc/ssh/sshd_config
+echo "Port 2222" >> /etc/ssh/sshd_config
+echo "Port 2269" >> /etc/ssh/sshd_config
+sed -i 's/#AllowTcpForwarding yes/AllowTcpForwarding yes/g' /etc/ssh/sshd_config
+service ssh restart
+service sshd restart
 
-# ===== 5. ดาวน์โหลดไฟล์ SlowDNS =====
-echo -e "${BBlue}[5/9] ดาวน์โหลดไฟล์ SlowDNS...${NC}"
+#konfigurasi slowdns
 rm -rf /etc/slowdns
 mkdir -m 777 /etc/slowdns
 wget -q -O /etc/slowdns/server.key "https://raw.githubusercontent.com/fisabiliyusri/SLDNS/main/slowdns/server.key"
 wget -q -O /etc/slowdns/server.pub "https://raw.githubusercontent.com/fisabiliyusri/SLDNS/main/slowdns/server.pub"
 wget -q -O /etc/slowdns/sldns-server "https://raw.githubusercontent.com/fisabiliyusri/SLDNS/main/slowdns/sldns-server"
 wget -q -O /etc/slowdns/sldns-client "https://raw.githubusercontent.com/fisabiliyusri/SLDNS/main/slowdns/sldns-client"
-chmod +x /etc/slowdns/*
-echo -e "${BGreen} ✅ เสร็จสิ้น${NC}"
+cd
+chmod +x /etc/slowdns/server.key
+chmod +x /etc/slowdns/server.pub
+chmod +x /etc/slowdns/sldns-server
+chmod +x /etc/slowdns/sldns-client
 
-# ===== 6. สร้าง Systemd Service =====
-echo -e "${BBlue}[6/9] สร้างบริการ Systemd...${NC}"
+cd
+#wget -q -O /etc/systemd/system/client-sldns.service "https://raw.githubusercontent.com/fisabiliyusri/SLDNS/main/slowdns/client-sldns.service"
+#wget -q -O /etc/systemd/system/server-sldns.service "https://raw.githubusercontent.com/fisabiliyusri/SLDNS/main/slowdns/server-sldns.service"
+
+cd
+#install client-sldns.service
 cat > /etc/systemd/system/client-sldns.service << END
 [Unit]
-Description=Client SlowDNS SAFE
+Description=Client SlowDNS By SL
+Documentation=https://nekopoi.care
 After=network.target nss-lookup.target
+
 [Service]
 Type=simple
 User=root
@@ -116,15 +91,19 @@ AmbientCapabilities=CAP_NET_ADMIN CAP_NET_BIND_SERVICE
 NoNewPrivileges=true
 ExecStart=/etc/slowdns/sldns-client -udp 8.8.8.8:53 --pubkey-file /etc/slowdns/server.pub $nameserver 127.0.0.1:2222
 Restart=on-failure
-RestartSec=5
+
 [Install]
 WantedBy=multi-user.target
 END
 
+cd
+#install server-sldns.service
 cat > /etc/systemd/system/server-sldns.service << END
 [Unit]
-Description=Server SlowDNS SAFE
+Description=Server SlowDNS By SL
+Documentation=https://nekopoi.care
 After=network.target nss-lookup.target
+
 [Service]
 Type=simple
 User=root
@@ -133,53 +112,33 @@ AmbientCapabilities=CAP_NET_ADMIN CAP_NET_BIND_SERVICE
 NoNewPrivileges=true
 ExecStart=/etc/slowdns/sldns-server -udp :5300 -privkey-file /etc/slowdns/server.key $nameserver 127.0.0.1:2269
 Restart=on-failure
-RestartSec=5
+
 [Install]
 WantedBy=multi-user.target
 END
 
-chmod +x /etc/systemd/system/*-sldns.service
-pkill -9 sldns-server sldns-client 2>/dev/null
-echo -e "${BGreen} ✅ เสร็จสิ้น${NC}"
+#permission service slowdns
+cd
+chmod +x /etc/systemd/system/client-sldns.service
 
-# ===== 7. เปิดใช้งานบริการ SlowDNS =====
-echo -e "${BBlue}[7/9] เปิดใช้งาน SlowDNS...${NC}"
+chmod +x /etc/systemd/system/server-sldns.service
+pkill sldns-server
+pkill sldns-client
+
 systemctl daemon-reload
-systemctl enable server-sldns client-sldns > /dev/null 2>&1
-systemctl restart server-sldns
+systemctl stop client-sldns
+systemctl stop server-sldns
+
+systemctl enable client-sldns
+systemctl enable server-sldns
+
+systemctl start client-sldns
+systemctl start server-sldns
+
 systemctl restart client-sldns
-echo -e "${BGreen} ✅ เสร็จสิ้น${NC}"
+systemctl restart server-sldns
 
-# ===== 8. บันทึก iptables (ไว้บรรทัดสุดท้าย) =====
-echo -e "${BBlue}[8/9] บันทึก iptables...${NC}"
-netfilter-persistent save > /dev/null 2>&1
-netfilter-persistent reload > /dev/null 2>&1
-echo -e "${BGreen} ✅ เสร็จสิ้น${NC}"
+echo -e "\e[1;32m Success.. \e[0m"
+echo "Silahkan Pointing Type NS $nameserver Dengan Target $domen"
+sleep 10
 
-# ===== 9. ตั้งค่า DNS ภายในเครื่อง =====
-echo -e "${BBlue}[9/9] ตั้งค่า DNS ภายในเครื่อง...${NC}"
-chattr -i /etc/resolv.conf 2>/dev/null
-echo "nameserver 8.8.8.8" > /etc/resolv.conf
-echo "nameserver 1.1.1.1" >> /etc/resolv.conf
-echo -e "${BGreen} ✅ เสร็จสิ้น${NC}"
-
-# ===== สรุปผล =====
-clear
-echo ""
-echo -e "${BGreen}==============================================${NC}"
-echo -e "${BGreen} ✅ ติดตั้งสำเร็จ ปลอดภัย SSH ไม่ตายอีกต่อไป${NC}"
-echo -e "${BGreen}==============================================${NC}"
-echo ""
-echo -e "${BBlue}🌐 NS Domain   :${NC} $NS_DOMAIN"
-echo -e "${BBlue}🎯 Pointing    :${NC} NS $NS_DOMAIN → $domen"
-echo -e "${BBlue}🔑 SSH Ports   :${NC} 22 (หลัก), 2222, 2269 (สำรอง)"
-echo -e "${BBlue}🟢 SSH Status  :${NC} $(systemctl is-active sshd 2>/dev/null)"
-echo -e "${BBlue}🟢 Server DNS  :${NC} $(systemctl is-active server-sldns 2>/dev/null)"
-echo -e "${BBlue}🟢 Client DNS  :${NC} $(systemctl is-active client-sldns 2>/dev/null)"
-echo ""
-echo -e "${BYellow}⚠️  ข้อควรจำสำคัญมาก:${NC}"
-echo -e "   ❌ อย่าปิด Session SSH นี้เลย!"
-echo -e "   ✅ เปิดอีกหน้าต่าง ทดสอบเชื่อมต่อ SSH ใหม่"
-echo -e "   📌 ทดสอบ: ssh -p 22 root@IP-VPS-ของคุณ"
-echo -e "   📌 ทดสอบ: ssh -p 2222 root@IP-VPS-ของคุณ"
-echo ""
